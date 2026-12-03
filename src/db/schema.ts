@@ -384,7 +384,14 @@ export const activityBggTable = sqliteTable(
     won: integer('won', { mode: 'boolean' }), // Whether you won (null if not recorded)
     coop: integer('coop', { mode: 'boolean' }), // Whether the game is cooperative
     comments: text('comments'),
-    incomplete: integer('incomplete', { mode: 'boolean' }).default(false)
+    incomplete: integer('incomplete', { mode: 'boolean' }).default(false),
+    // BG Stats "ignore for statistics": one sitting of a game that wasn't
+    // finished that day, so it carries no win/loss
+    noWinStats: integer('no_win_stats', { mode: 'boolean' }).default(false),
+    // When this play continues or finishes a game begun on an earlier sitting,
+    // the date of that first sitting (YYYY-MM-DD). Derived on ingest — see
+    // src/lib/server/bggSessions.ts
+    startedDate: text('started_date')
   },
   (table) => ({
     idxActivityId: index('idx_bgg_activity_id').on(table.activityId)

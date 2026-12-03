@@ -1,4 +1,5 @@
 import { activityBggTable, activityTable } from '#db/schema.js';
+import { computeStartedDates } from '#lib/server/bggSessions.js';
 import { db } from '#lib/server/db.js';
 import { uploadImageToR2WithHash } from '#lib/server/r2.js';
 import { and, desc, eq, inArray } from 'drizzle-orm';
@@ -48,6 +49,7 @@ interface BggItem {
   coop?: boolean;
   comments?: string;
   incomplete?: boolean;
+  noWinStats?: boolean; // One sitting of a longer game (BG Stats "ignore for statistics")
 }
 
 interface IngestPayload {
@@ -98,6 +100,9 @@ export const POST: RequestHandler = async ({ request }) => {
       }
     }
 
+    // Games whose plays changed, so their multi-sitting chains get re-derived
+    const touchedGameIds = new Set<number>();
+
     // Process items
     for (const item of payload.items) {
       try {
@@ -128,7 +133,8 @@ export const POST: RequestHandler = async ({ request }) => {
             numPlayers: item.numPlayers ?? null,
             won: item.won ?? null,
             comments: item.comments || null,
-            incomplete: item.incomplete ?? false
+            incomplete: item.incomplete ?? false,
+            noWinStats: item.noWinStats ?? false
           };
 
           const changed =
@@ -139,9 +145,11 @@ export const POST: RequestHandler = async ({ request }) => {
             next.numPlayers !== existingDetails.numPlayers ||
             next.won !== existingDetails.won ||
             next.comments !== existingDetails.comments ||
-            next.incomplete !== Boolean(existingDetails.incomplete);
+            next.incomplete !== Boolean(existingDetails.incomplete) ||
+            next.noWinStats !== Boolean(existingDetails.noWinStats);
 
           if (changed) {
+            touchedGameIds.add(item.gameId);
             await db.update(activityBggTable).set(next).where(eq(activityBggTable.activityId, existing.id));
             results.updated++;
           } else {
@@ -204,14 +212,45 @@ export const POST: RequestHandler = async ({ request }) => {
             won: item.won ?? null,
             coop,
             comments: item.comments || null,
-            incomplete: item.incomplete ?? false
+            incomplete: item.incomplete ?? false,
+            noWinStats: item.noWinStats ?? false
           });
         });
 
+        touchedGameIds.add(item.gameId);
         results.created++;
       } catch (err) {
         results.errors.push(
           `Failed to process item ${item.externalId}: ${err instanceof Error ? err.message : 'Unknown error'}`
+        );
+      }
+    }
+
+    // Re-derive "game started on" for every play of the games that changed. A
+    // new, edited or backdated sitting can shift the chain for its neighbours,
+    // so this is recomputed from the game's whole history rather than patched.
+    for (const gameId of touchedGameIds) {
+      try {
+        const plays = await db
+          .select({
+            id: activityBggTable.id,
+            playDate: activityBggTable.playDate,
+            noWinStats: activityBggTable.noWinStats,
+            startedDate: activityBggTable.startedDate
+          })
+          .from(activityBggTable)
+          .where(eq(activityBggTable.gameId, gameId));
+
+        const startedDates = computeStartedDates(plays.map((p) => ({ ...p, noWinStats: Boolean(p.noWinStats) })));
+        for (const play of plays) {
+          const startedDate = startedDates.get(play.id) ?? null;
+          if (startedDate !== play.startedDate) {
+            await db.update(activityBggTable).set({ startedDate }).where(eq(activityBggTable.id, play.id));
+          }
+        }
+      } catch (err) {
+        results.errors.push(
+          `Failed to chain sittings for game ${gameId}: ${err instanceof Error ? err.message : 'Unknown error'}`
         );
       }
     }
