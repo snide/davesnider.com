@@ -10,6 +10,7 @@ interface BggPlay {
   date: string;
   location: string;
   incomplete: boolean;
+  noWinStats: boolean;
   gameName: string;
   gameId: number;
   numPlayers: number;
@@ -121,6 +122,8 @@ function parsePlaysPage(xml: string, username: string): BggPlay[] {
     const date = getAttr(playAttrs, 'date');
     const location = decodeXmlEntities(getAttr(playAttrs, 'location'));
     const incomplete = getAttr(playAttrs, 'incomplete') === '1';
+    // BG Stats "ignore for statistics": one sitting of a longer game
+    const noWinStats = getAttr(playAttrs, 'nowinstats') === '1';
 
     // Extract item (game) info
     const itemMatch = playContent.match(/<item\s+([^>]+)/);
@@ -133,7 +136,9 @@ function parsePlaysPage(xml: string, username: string): BggPlay[] {
     const playerTags = playContent.match(/<player\s[^>]*\/?>/g) || [];
     const numPlayers = playerTags.length;
     const myPlayer = playerTags.find((tag) => getAttr(tag, 'username') === username);
-    const won = myPlayer ? getAttr(myPlayer, 'win') === '1' : undefined;
+    // A sitting flagged "no win stats" has no result — BGG still sends win="0"
+    // for it, which would otherwise read as a loss.
+    const won = myPlayer && !noWinStats ? getAttr(myPlayer, 'win') === '1' : undefined;
 
     // Get comments and convert BBCode to HTML. Strip the "#bgstats" tag the
     // BG Stats app appends, then collapse the whitespace it leaves behind.
@@ -144,7 +149,7 @@ function parsePlaysPage(xml: string, username: string): BggPlay[] {
     const comments = rawComments ? commentToHtml(rawComments) : '';
 
     if (id && date && gameName && gameId) {
-      plays.push({ id, date, location, incomplete, gameName, gameId, numPlayers, won, comments });
+      plays.push({ id, date, location, incomplete, noWinStats, gameName, gameId, numPlayers, won, comments });
     }
   }
 
@@ -299,11 +304,13 @@ async function fetchIngestState(env: Env): Promise<{ latestPlayDate: string | nu
   }
 }
 
-async function processPlays(env: Env): Promise<{ items: unknown[]; errors: string[] }> {
+// `full` ignores the incremental window and re-reads the whole play history, so
+// edits older than the lookback (or newly ingested fields) get backfilled.
+async function processPlays(env: Env, full = false): Promise<{ items: unknown[]; errors: string[] }> {
   // Figure out what's already ingested so we can fetch incrementally
   const { latestPlayDate, gameIds } = await fetchIngestState(env);
   const knownGameIds = new Set(gameIds);
-  const mindate = computeMindate(latestPlayDate);
+  const mindate = full ? undefined : computeMindate(latestPlayDate);
 
   console.log(`Fetching BGG plays for: ${env.BGG_USERNAME}${mindate ? ` since ${mindate}` : ' (full sync)'}`);
   const plays = await fetchPlays(env.BGG_USERNAME, env.BGG_API_TOKEN, mindate);
@@ -331,7 +338,8 @@ async function processPlays(env: Env): Promise<{ items: unknown[]; errors: strin
       won: play.won,
       coop: details?.coop,
       comments: play.comments || undefined,
-      incomplete: play.incomplete
+      incomplete: play.incomplete,
+      noWinStats: play.noWinStats
     };
   });
 
@@ -382,7 +390,9 @@ export default {
       }
 
       try {
-        const { items, errors } = await processPlays(env);
+        // POST /?full=1 re-syncs the entire play history
+        const full = new URL(request.url).searchParams.get('full') === '1';
+        const { items, errors } = await processPlays(env, full);
 
         const response = await fetch(env.INGEST_URL, {
           method: 'POST',

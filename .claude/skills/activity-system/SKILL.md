@@ -5,7 +5,7 @@ description: Architecture of the davesnider.com activity feed — two-level sche
 
 # Activity feed architecture
 
-> **Freshness**: last verified 2026-11-10 against Svelte 5.57, drizzle-orm 0.45, Turso/libSQL (media log added).
+> **Freshness**: last verified 2026-12-03 against Svelte 5.57, drizzle-orm 0.45, Turso/libSQL (BGG multi-sitting games added).
 > Anchor files are listed at the bottom — if one is missing or looks different, the code wins; update this skill (see "Keeping this skill current").
 > Flight-specific depth lives in the `flight-activity` skill.
 
@@ -106,6 +106,16 @@ description: Architecture of the davesnider.com activity feed — two-level sche
   one transaction** (no orphaned activity rows), return
   `{ created, updated, skipped, deleted, errors }`. The BGG route is the
   canonical pattern (including R2 art side-loading and a GET for delta sync).
+- **BGG multi-sitting games**: a game played over several days is one play
+  per sitting, all but the last flagged "ignore for statistics" in BG Stats
+  (BGG `nowinstats` → `activity_bgg.no_win_stats`, which also nulls `won`).
+  After its upsert loop the ingest re-derives `started_date` for every play
+  of each touched game via `computeStartedDates()` in
+  `src/lib/server/bggSessions.ts` (unit-tested; chain breaks after
+  `MAX_SITTING_GAP_DAYS`). The card reads "Started / Continued / Won a game
+  started on …" from those two columns. Rollups must skip `no_win_stats`
+  plays for wins/losses and game counts. The worker only re-reads the last
+  7 days; `POST <worker>/?full=1` re-syncs the whole history.
 
 ## Migrations discipline
 

@@ -29,6 +29,41 @@
           ? 'against another player'
           : `against ${others} other players`
   );
+  // The same grouping phrased as a noun, for multi-sitting games.
+  let gameNoun = $derived(
+    numPlayers <= 1
+      ? 'a solo game'
+      : details?.coop
+        ? `a game in a team of ${numPlayers} players`
+        : others === 1
+          ? 'a game against another player'
+          : `a game against ${others} other players`
+  );
+
+  // "Nov 30", with the year only when it differs from the play's own year.
+  function formatStarted(started: string, playDate: string | null): string {
+    const [year, month, day] = started.split('-').map(Number);
+    const sameYear = playDate?.slice(0, 4) === started.slice(0, 4);
+    return new Date(year, month - 1, day).toLocaleDateString('en-US', {
+      month: 'short',
+      day: 'numeric',
+      year: sameYear ? undefined : 'numeric'
+    });
+  }
+
+  // A game spread over several days is one play per sitting: every sitting but
+  // the last is flagged noWinStats, and startedDate points back at the first.
+  let sitting = $derived.by(() => {
+    if (!details) return null;
+    const started = details.startedDate ? ` started on ${formatStarted(details.startedDate, details.playDate)}` : '';
+    if (details.noWinStats) {
+      return started ? `Continued ${gameNoun}${started}` : `Started ${gameNoun}`;
+    }
+    if (!started) return null;
+    const verb = details.won == null ? 'Finished' : details.won ? '🏆 Won' : 'Lost';
+    return `${verb} ${gameNoun}${started}`;
+  });
+
   // Lead with the win/loss when it was recorded (🏆 on a win); otherwise just
   // describe who played.
   let playedWith = $derived(
@@ -57,7 +92,7 @@
           </a>
         </div>
         <div class="bggGame__meta">
-          <span>{playedWith}</span>
+          <span>{sitting ?? playedWith}</span>
           {#if details.location}
             <span>at {details.location}</span>
           {/if}
