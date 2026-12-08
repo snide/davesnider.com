@@ -13,11 +13,11 @@ RUN apt-get update -qq && \
     update-ca-certificates && \
     rm -rf /var/lib/apt/lists/*
 
-# Install pnpm
-RUN npm install -g pnpm@latest
+# Enable pnpm at the version pinned in package.json
+RUN corepack enable
 
 # Copy package files first for better caching
-COPY package.json pnpm-lock.yaml ./
+COPY package.json pnpm-lock.yaml pnpm-workspace.yaml ./
 
 # Install dependencies
 RUN pnpm install --frozen-lockfile
